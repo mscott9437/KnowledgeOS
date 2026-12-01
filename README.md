@@ -2,7 +2,7 @@
 
 **A continuity-preserving semantic runtime kernel.**
 
-KnowledgeOS is procedural semantic operating environment governed by continuity, semantic state evolution, executable environments, runtime reconstruction, and domain sovereignty.
+KnowledgeOS is a procedural semantic operating environment governed by continuity, semantic state evolution, executable environments, runtime reconstruction, and domain sovereignty.
 
 ## Architecture
 
@@ -25,14 +25,28 @@ KnowledgeOS is organized around six execution layers and five governing pillars.
 
 ## Development
 
+**Current Milestone: 0.3.1 — Mutation Integrity**
+
 Current foundations include:
 - Interactive command-line environment.
-- Command registration and dispatch.
-- Runtime state representation.
-- Runtime inspection.
+- Registry-based command registration and dispatch.
+- Runtime and semantic state representation.
+- Runtime and semantic state inspection.
+- Governed semantic state mutations.
+- Mutation validation and rejection.
+- Semantic revision tracking.
+- Ordered mutation history.
+- Mutation integrity and controlled state commits.
+- Active branch identification.
+- In-memory semantic state checkpoints.
 - Controlled command execution and shutdown.
 
-Roadmap includes semantic state evolution, mutation governance, continuity tracking, deterministic reconstruction, sovereign domains, ESM portability, and local LLM integration.
+**Roadmap**
+
+- 0.4.0 — Continuity and Lineage.
+- 0.5.0 — Runtime Reconstruction and Replay.
+- 0.6.0 — Persistent Semantic State.
+- Future milestones — Sovereign Domains, ESM Portability, and Local LLM Integration.
 
 ## Build
 
@@ -40,10 +54,6 @@ KnowledgeOS uses a Nix development shell with Clang.
 
 ```bash
 nix develop
-clang++ main.cpp -o main
+clang++ -std=c++17 -Wall -Wextra -pedantic main.cpp -o main
 ./main
 ```
-
-## License
-
-MIT
