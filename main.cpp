@@ -18,10 +18,25 @@ struct SemanticState {
 };
 
 // ==================================================
+// LINEAGE ANCHOR
+// ==================================================
+
+struct LineageAnchor {
+  std::string id = "root";
+  std::string branch_id = "main";
+
+  SemanticState snapshot;
+};
+
+// ==================================================
 // MUTATION RECORD
 // ==================================================
 
 struct MutationRecord {
+  std::string id;
+  std::string parent_record_id;
+
+  unsigned int parent_revision = 0;
   unsigned int revision = 0;
 
   std::string branch_id;
@@ -48,7 +63,7 @@ struct Checkpoint {
 
 struct RuntimeState {
   std::string name = "KnowledgeOS";
-  std::string version = "0.3.1";
+  std::string version = "0.4.0";
 
   bool running = true;
 
@@ -57,6 +72,8 @@ struct RuntimeState {
   std::string active_branch = "main";
 
   SemanticState semantic_state;
+
+  LineageAnchor lineage_anchor;
 
   std::vector<MutationRecord> mutation_history;
 
@@ -204,22 +221,40 @@ bool apply_mutation(
   const unsigned int next_revision =
       state.semantic_state.revision + 1;
 
-  // Prepare the new value before committing.
+  // Prepare the new value.
 
   std::string committed_value = new_value;
 
-  // Prepare evolution record.
+  // Prepare mutation record.
 
   MutationRecord record;
 
+  record.id =
+      "mutation-" +
+      std::to_string(state.mutation_history.size() + 1);
+
+  // Establish causal parent.
+
+  if (state.mutation_history.empty()) {
+    record.parent_record_id = state.lineage_anchor.id;
+  }
+  else {
+    record.parent_record_id =
+        state.mutation_history.back().id;
+  }
+
+  record.parent_revision =
+      state.semantic_state.revision;
+
   record.revision = next_revision;
+
   record.branch_id = state.active_branch;
   record.property = property;
+
   record.previous_value = previous_value;
   record.new_value = new_value;
 
-  // Store the evolution record first.
-  // If storage fails, semantic state remains unchanged.
+  // Store lineage record before committing state.
 
   try {
     state.mutation_history.push_back(record);
@@ -232,7 +267,6 @@ bool apply_mutation(
   }
 
   // Commit semantic state.
-  // String swap is non-throwing with the standard allocator.
 
   state.semantic_state.description.swap(committed_value);
 
@@ -241,9 +275,169 @@ bool apply_mutation(
   std::cout << "Mutation accepted."
             << std::endl;
 
+  std::cout << "Mutation ID: "
+            << record.id << std::endl;
+
+  std::cout << "Parent: "
+            << record.parent_record_id << std::endl;
+
   std::cout << "Revision: "
             << state.semantic_state.revision
             << std::endl;
+
+  return true;
+}
+
+bool validate_lineage(
+    const RuntimeState &state,
+    std::string &reason) {
+
+  const LineageAnchor &anchor = state.lineage_anchor;
+
+  // Validate root anchor.
+
+  if (anchor.id != "root") {
+    reason = "Invalid root anchor identity.";
+    return false;
+  }
+
+  if (anchor.snapshot.revision != 0) {
+    reason = "Root anchor must begin at revision zero.";
+    return false;
+  }
+
+  if (anchor.branch_id != state.active_branch) {
+    reason = "Active branch does not match root lineage.";
+    return false;
+  }
+
+  // Begin reconstruction from root state.
+
+  std::string reconstructed_description =
+      anchor.snapshot.description;
+
+  unsigned int expected_revision =
+      anchor.snapshot.revision;
+
+  std::string expected_parent_id = anchor.id;
+
+  // Validate every mutation in sequence.
+
+  for (std::size_t i = 0;
+       i < state.mutation_history.size();
+       ++i) {
+
+    const MutationRecord &record =
+        state.mutation_history[i];
+
+    const std::string expected_id =
+        "mutation-" + std::to_string(i + 1);
+
+    // Validate record identity.
+
+    if (record.id != expected_id) {
+      reason = "Mutation identity mismatch.";
+      return false;
+    }
+
+    // Validate causal parent.
+
+    if (record.parent_record_id != expected_parent_id) {
+      reason = "Mutation parent relationship is invalid.";
+      return false;
+    }
+
+    // Validate parent revision.
+
+    if (record.parent_revision != expected_revision) {
+      reason = "Mutation parent revision is invalid.";
+      return false;
+    }
+
+    // Prevent revision overflow.
+
+    if (expected_revision ==
+        std::numeric_limits<unsigned int>::max()) {
+
+      reason = "Lineage revision overflow.";
+      return false;
+    }
+
+    // Validate resulting revision.
+
+    if (record.revision != expected_revision + 1) {
+      reason = "Mutation revision sequence is invalid.";
+      return false;
+    }
+
+    // Validate branch continuity.
+
+    if (record.branch_id != anchor.branch_id) {
+      reason = "Mutation branch relationship is invalid.";
+      return false;
+    }
+
+    // Validate supported property.
+
+    if (record.property != "description") {
+      reason = "Mutation contains unsupported property.";
+      return false;
+    }
+
+    // Validate previous semantic value.
+
+    if (record.previous_value != reconstructed_description) {
+      reason = "Mutation previous value does not match lineage.";
+      return false;
+    }
+
+    // Validate new semantic value.
+
+    if (record.new_value.empty()) {
+      reason = "Mutation contains an empty value.";
+      return false;
+    }
+
+    if (record.new_value == reconstructed_description) {
+      reason = "Mutation contains an unchanged value.";
+      return false;
+    }
+
+    // Advance reconstructed state.
+
+    reconstructed_description = record.new_value;
+
+    expected_revision = record.revision;
+
+    expected_parent_id = record.id;
+  }
+
+  // Compare reconstructed identity with current identity.
+
+  if (state.semantic_state.identity !=
+      anchor.snapshot.identity) {
+
+    reason = "Semantic identity continuity is broken.";
+    return false;
+  }
+
+  // Compare reconstructed description with current state.
+
+  if (state.semantic_state.description !=
+      reconstructed_description) {
+
+    reason = "Current semantic state does not match lineage.";
+    return false;
+  }
+
+  // Compare reconstructed revision with current revision.
+
+  if (state.semantic_state.revision != expected_revision) {
+    reason = "Current revision does not match lineage.";
+    return false;
+  }
+
+  reason = "Lineage verified.";
 
   return true;
 }
@@ -375,6 +569,15 @@ void history_handler(
 
   for (const auto &record : state.mutation_history) {
 
+    std::cout << "Mutation ID: "
+              << record.id << std::endl;
+    
+    std::cout << "Parent: "
+              << record.parent_record_id << std::endl;
+    
+    std::cout << "Parent revision: "
+              << record.parent_revision << std::endl;
+          
     std::cout << "Revision: "
               << record.revision << std::endl;
 
@@ -501,6 +704,50 @@ void checkpoints_handler(
 
 // --------------------------------------------------
 
+void lineage_handler(
+    RuntimeState &state,
+    const CommandRegistry &registry,
+    const std::string &arguments) {
+
+  (void)registry;
+  (void)arguments;
+
+  std::cout << std::endl;
+  std::cout << "KnowledgeOS Continuity and Lineage"
+            << std::endl;
+
+  std::cout << "----------------------------------"
+            << std::endl;
+
+  std::cout << "Root anchor: "
+            << state.lineage_anchor.id << std::endl;
+
+  std::cout << "Root revision: "
+            << state.lineage_anchor.snapshot.revision
+            << std::endl;
+
+  std::cout << "Mutation records: "
+            << state.mutation_history.size() << std::endl;
+
+  std::string reason;
+
+  if (validate_lineage(state, reason)) {
+    std::cout << "Lineage status: VERIFIED"
+              << std::endl;
+  }
+  else {
+    std::cout << "Lineage status: INVALID"
+              << std::endl;
+  }
+
+  std::cout << "Result: "
+            << reason << std::endl;
+
+  std::cout << std::endl;
+}
+
+// --------------------------------------------------
+
 void exit_handler(
     RuntimeState &state,
     const CommandRegistry &registry,
@@ -587,6 +834,14 @@ void dispatch_command(
 
 void initialize(RuntimeState &state) {
 
+  state.lineage_anchor.id = "root";
+  
+  state.lineage_anchor.branch_id =
+      state.active_branch;
+  
+  state.lineage_anchor.snapshot =
+      state.semantic_state;
+
   std::cout << "Booting "
             << state.name
             << "..."
@@ -670,6 +925,13 @@ int main() {
       "Display runtime checkpoints",
       checkpoints_handler
   );
+
+	register_command(
+    	commands,
+    	"lineage",
+    	"Validate semantic continuity and mutation lineage",
+    	lineage_handler
+	);
 
   register_command(
       commands,
