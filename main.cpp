@@ -63,7 +63,7 @@ struct Checkpoint {
 
 struct RuntimeState {
   std::string name = "KnowledgeOS";
-  std::string version = "0.4.0";
+  std::string version = "0.5.0";
 
   bool running = true;
 
@@ -288,8 +288,9 @@ bool apply_mutation(
   return true;
 }
 
-bool validate_lineage(
+bool reconstruct_semantic_state(
     const RuntimeState &state,
+    SemanticState &reconstructed_state,
     std::string &reason) {
 
   const LineageAnchor &anchor = state.lineage_anchor;
@@ -311,17 +312,16 @@ bool validate_lineage(
     return false;
   }
 
-  // Begin reconstruction from root state.
+  // Initialize reconstructed state from root.
 
-  std::string reconstructed_description =
-      anchor.snapshot.description;
+  reconstructed_state = anchor.snapshot;
 
   unsigned int expected_revision =
       anchor.snapshot.revision;
 
   std::string expected_parent_id = anchor.id;
 
-  // Validate every mutation in sequence.
+  // Replay mutation history.
 
   for (std::size_t i = 0;
        i < state.mutation_history.size();
@@ -333,7 +333,7 @@ bool validate_lineage(
     const std::string expected_id =
         "mutation-" + std::to_string(i + 1);
 
-    // Validate record identity.
+    // Validate mutation identity.
 
     if (record.id != expected_id) {
       reason = "Mutation identity mismatch.";
@@ -370,74 +370,110 @@ bool validate_lineage(
       return false;
     }
 
-    // Validate branch continuity.
+    // Validate branch.
 
     if (record.branch_id != anchor.branch_id) {
       reason = "Mutation branch relationship is invalid.";
       return false;
     }
 
-    // Validate supported property.
+    // Validate property.
 
     if (record.property != "description") {
       reason = "Mutation contains unsupported property.";
       return false;
     }
 
-    // Validate previous semantic value.
+    // Validate previous value.
 
-    if (record.previous_value != reconstructed_description) {
-      reason = "Mutation previous value does not match lineage.";
+    if (record.previous_value !=
+        reconstructed_state.description) {
+
+      reason = "Mutation previous value does not match reconstructed state.";
       return false;
     }
 
-    // Validate new semantic value.
+    // Validate new value.
 
     if (record.new_value.empty()) {
       reason = "Mutation contains an empty value.";
       return false;
     }
 
-    if (record.new_value == reconstructed_description) {
+    if (record.new_value ==
+        reconstructed_state.description) {
+
       reason = "Mutation contains an unchanged value.";
       return false;
     }
 
-    // Advance reconstructed state.
+    // Replay mutation.
 
-    reconstructed_description = record.new_value;
+    reconstructed_state.description = record.new_value;
+
+    reconstructed_state.revision = record.revision;
+
+    // Advance causal lineage.
 
     expected_revision = record.revision;
 
     expected_parent_id = record.id;
   }
 
-  // Compare reconstructed identity with current identity.
+  reason = "Semantic state reconstructed successfully.";
+
+  return true;
+}
+
+
+// ==================================================
+// RECONSTRUCTION VALIDATION
+// ==================================================
+
+bool validate_lineage(
+    const RuntimeState &state,
+    std::string &reason) {
+
+  SemanticState reconstructed_state;
+
+  // Reconstruct state from canonical lineage.
+
+  if (!reconstruct_semantic_state(
+          state,
+          reconstructed_state,
+          reason)) {
+
+    return false;
+  }
+
+  // Validate semantic identity.
 
   if (state.semantic_state.identity !=
-      anchor.snapshot.identity) {
+      reconstructed_state.identity) {
 
     reason = "Semantic identity continuity is broken.";
     return false;
   }
 
-  // Compare reconstructed description with current state.
+  // Validate description.
 
   if (state.semantic_state.description !=
-      reconstructed_description) {
+      reconstructed_state.description) {
 
-    reason = "Current semantic state does not match lineage.";
+    reason = "Current semantic state does not match reconstruction.";
     return false;
   }
 
-  // Compare reconstructed revision with current revision.
+  // Validate revision.
 
-  if (state.semantic_state.revision != expected_revision) {
-    reason = "Current revision does not match lineage.";
+  if (state.semantic_state.revision !=
+      reconstructed_state.revision) {
+
+    reason = "Current revision does not match reconstruction.";
     return false;
   }
 
-  reason = "Lineage verified.";
+  reason = "Reconstruction matches current semantic state.";
 
   return true;
 }
@@ -746,6 +782,105 @@ void lineage_handler(
   std::cout << std::endl;
 }
 
+void reconstruct_handler(
+    RuntimeState &state,
+    const CommandRegistry &registry,
+    const std::string &arguments) {
+
+  (void)registry;
+  (void)arguments;
+
+  std::cout << std::endl;
+  std::cout << "KnowledgeOS Semantic Reconstruction"
+            << std::endl;
+
+  std::cout << "-----------------------------------"
+            << std::endl;
+
+  std::cout << "Starting from root anchor: "
+            << state.lineage_anchor.id
+            << std::endl;
+
+  std::cout << "Mutation records to replay: "
+            << state.mutation_history.size()
+            << std::endl;
+
+  SemanticState reconstructed_state;
+
+  std::string reason;
+
+  // Execute reconstruction.
+
+  if (!reconstruct_semantic_state(
+          state,
+          reconstructed_state,
+          reason)) {
+
+    std::cout << "Reconstruction status: FAILED"
+              << std::endl;
+
+    std::cout << "Reason: "
+              << reason << std::endl;
+
+    std::cout << std::endl;
+
+    return;
+  }
+
+  // Display reconstructed state.
+
+  std::cout << std::endl;
+  std::cout << "Reconstructed Semantic State"
+            << std::endl;
+
+  std::cout << "----------------------------"
+            << std::endl;
+
+  std::cout << "Identity: "
+            << reconstructed_state.identity
+            << std::endl;
+
+  std::cout << "Description: "
+            << reconstructed_state.description
+            << std::endl;
+
+  std::cout << "Revision: "
+            << reconstructed_state.revision
+            << std::endl;
+
+  // Compare against live runtime.
+
+  const bool matches =
+      reconstructed_state.identity ==
+          state.semantic_state.identity &&
+      reconstructed_state.description ==
+          state.semantic_state.description &&
+      reconstructed_state.revision ==
+          state.semantic_state.revision;
+
+  std::cout << std::endl;
+
+  if (matches) {
+    std::cout << "Reconstruction status: SUCCESS"
+              << std::endl;
+
+    std::cout << "Runtime comparison: MATCH"
+              << std::endl;
+  }
+  else {
+    std::cout << "Reconstruction status: SUCCESS"
+              << std::endl;
+
+    std::cout << "Runtime comparison: MISMATCH"
+              << std::endl;
+  }
+
+  std::cout << "Result: "
+            << reason << std::endl;
+
+  std::cout << std::endl;
+}
+
 // --------------------------------------------------
 
 void exit_handler(
@@ -926,12 +1061,19 @@ int main() {
       checkpoints_handler
   );
 
-	register_command(
-    	commands,
-    	"lineage",
-    	"Validate semantic continuity and mutation lineage",
-    	lineage_handler
-	);
+  register_command(
+      commands,
+      "lineage",
+      "Validate semantic continuity and mutation lineage",
+      lineage_handler
+  );
+
+  register_command(
+      commands,
+      "reconstruct",
+      "Reconstruct semantic state from lineage",
+      reconstruct_handler
+  );
 
   register_command(
       commands,
