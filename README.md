@@ -25,7 +25,7 @@ KnowledgeOS is organized around six execution layers and five governing pillars.
 
 ## Development
 
-**Current Milestone: 0.4.0, Continuity and Lineage**
+**Current Milestone: 0.5.0, Runtime Reconstruction and Replay**
 
 Current foundations include:
 - Interactive command-line environment.
@@ -44,23 +44,30 @@ Current foundations include:
 - Parent revision tracking.
 - Sequential mutation lineage.
 - Lineage validation and continuity verification.
-- Reconstruction of expected semantic values during lineage validation.
+- Reconstruction of semantic state from the root continuity anchor.
+- Sequential replay of validated mutation records.
+- Reconstructed semantic state inspection.
 - Comparison of reconstructed and current semantic state.
+- Non-destructive reconstruction that preserves the active runtime state.
 - Controlled command execution and shutdown.
 
-**Current Architectural Limitations**
+## Current Architectural Limitations
+
 - Single-branch runtime; multiple branches and merging are not yet implemented.
 - Semantic state, mutation history, lineage, and checkpoints remain in memory.
 - Lineage validation is structural and does not yet provide cryptographic integrity.
-- Full runtime reconstruction and replay are planned for the next milestone.
+- Checkpoints are currently stored as in-memory semantic snapshots; checkpoint validation and recovery are not yet implemented.
+- Reconstruction currently operates on semantic state rather than the complete runtime environment.
+- Persistent storage and restoration across program sessions are not yet implemented.
+- Sovereign domain execution and projection synchronization remain future architectural layers.
 
-**Roadmap**
+## Roadmap
 
-- 0.3.1  Mutation Integrity. Complete.
-- 0.4.0  Continuity and Lineage. Complete.
-- 0.5.0  Runtime Reconstruction and Replay.
-- 0.6.0  Persistent Semantic State.
-- Future milestones include Sovereign Domains, ESM Portability, and Local LLM Integration.
+- 0.3.1 Mutation Integrity. Complete.
+- 0.4.0 Continuity and Lineage. Complete.
+- 0.5.0 Runtime Reconstruction and Replay. Complete.
+- 0.6.0 Persistent Semantic State. Planned.
+- Future updates include Sovereign Domains, ESM Portability, and Local LLM Integration.
 
 ## Build
 
@@ -85,10 +92,13 @@ clang++ -std=c++17 -Wall -Wextra -pedantic main.cpp -o main
 | `checkpoint` | Create a runtime checkpoint |
 | `checkpoints` | Display runtime checkpoints |
 | `lineage` | Validate semantic continuity and mutation lineage |
+| `reconstruct` | Reconstruct semantic state from the root anchor by replaying mutation history |
 | `exit` | Shutdown KnowledgeOS |
 
 ## Development Direction
 
-The next milestone, **0.5.0 Runtime Reconstruction and Replay**, will introduce the ability to reconstruct semantic state from the root continuity anchor by sequentially replaying validated mutation history.
+The next milestone, **0.6.0 Persistent Semantic State**, will introduce persistence beyond the lifetime of a single runtime session.
 
-This establishes the foundation for deterministic runtime reconstruction before introducing persistent storage, sovereign domains, and local language model integration.
+The objective is to move KnowledgeOS beyond in-memory semantic evolution and reconstruction toward durable storage of semantic state, continuity anchors, mutation history, and checkpoints.
+
+Future development will extend these foundations toward sovereign semantic domains, ESM portability, projection synchronization, and local language model integration.
