@@ -124,7 +124,7 @@ The runtime uses the nlohmann/json library for persistent JSON serialization.
 ```bash
 nix develop
 
-g++ -std=c++17 -Wall -Wextra -pedantic main.cpp -o knowledgeos
+g++ -std=c++17 -Wall -Wextra -pedantic main.cpp -o main
 
 ./knowledgeos
 ```
