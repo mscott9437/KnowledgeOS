@@ -1,2 +1,4 @@
 flake.lock
 main
+data/
+data-test-copy/
