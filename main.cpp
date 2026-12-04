@@ -6,6 +6,21 @@
 #include <exception>
 #include <limits>
 
+#include <fstream>
+#include <filesystem>
+#include <cstdint>
+#include <cstdio>
+#include <system_error>
+
+#include <chrono>
+#include <ctime>
+#include <iomanip>
+
+#include <nlohmann/json.hpp>
+
+namespace fs = std::filesystem;
+using json = nlohmann::json;
+
 // ==================================================
 // SEMANTIC STATE
 // ==================================================
@@ -54,7 +69,36 @@ struct Checkpoint {
   std::string id;
   std::string branch_id;
 
+  unsigned int revision = 0;
+
+  std::string mutation_record_id;
+
   SemanticState snapshot;
+};
+
+struct StorageMetadata {
+    unsigned int format_version = 1;
+
+    std::uint64_t generation = 0;
+
+    std::string storage_status = "UNINITIALIZED";
+
+    std::string last_saved = "NEVER";
+    
+    bool recovery_performed = false;
+};
+
+struct StoragePaths {
+    fs::path directory = "data";
+
+    fs::path primary =
+        directory / "knowledgeos.json";
+
+    fs::path backup =
+        directory / "knowledgeos.backup.json";
+
+    fs::path temporary =
+        directory / "knowledgeos.tmp";
 };
 
 // ==================================================
@@ -62,22 +106,26 @@ struct Checkpoint {
 // ==================================================
 
 struct RuntimeState {
-  std::string name = "KnowledgeOS";
-  std::string version = "0.5.0";
+    std::string name = "KnowledgeOS";
+    std::string version = "0.6.0";
 
-  bool running = true;
+    bool running = true;
 
-  unsigned int commands_processed = 0;
+    unsigned int commands_processed = 0;
 
-  std::string active_branch = "main";
+    std::string active_branch = "main";
 
-  SemanticState semantic_state;
+    SemanticState semantic_state;
 
-  LineageAnchor lineage_anchor;
+    LineageAnchor lineage_anchor;
 
-  std::vector<MutationRecord> mutation_history;
+    std::vector<MutationRecord> mutation_history;
 
-  std::vector<Checkpoint> checkpoints;
+    std::vector<Checkpoint> checkpoints;
+
+    StorageMetadata storage;
+    
+    StoragePaths storage_paths;
 };
 
 // ==================================================
@@ -105,7 +153,118 @@ struct CommandRegistry {
 // FUNCTION DECLARATIONS
 // ==================================================
 
+bool validate_lineage(
+    const RuntimeState& state,
+    std::string& reason
+);
+
+bool save_runtime_state(
+    RuntimeState& state,
+    const StoragePaths& paths,
+    std::string& reason
+);
+
 void display_help(const CommandRegistry &registry);
+
+void to_json(json& j, const SemanticState& state) {
+    j = {
+        {"identity", state.identity},
+        {"description", state.description},
+        {"revision", state.revision}
+    };
+}
+
+void from_json(const json& j, SemanticState& state) {
+    state.identity = j.at("identity").get<std::string>();
+
+    state.description =
+        j.at("description").get<std::string>();
+
+    state.revision =
+        j.at("revision").get<unsigned int>();
+}
+
+void to_json(json& j, const LineageAnchor& anchor) {
+    j = {
+        {"id", anchor.id},
+        {"branch_id", anchor.branch_id},
+        {"snapshot", anchor.snapshot}
+    };
+}
+
+void from_json(const json& j, LineageAnchor& anchor) {
+    anchor.id = j.at("id").get<std::string>();
+
+    anchor.branch_id =
+        j.at("branch_id").get<std::string>();
+
+    anchor.snapshot =
+        j.at("snapshot").get<SemanticState>();
+}
+
+void to_json(json& j, const MutationRecord& record) {
+    j = {
+        {"id", record.id},
+        {"parent_record_id", record.parent_record_id},
+        {"parent_revision", record.parent_revision},
+        {"revision", record.revision},
+        {"branch_id", record.branch_id},
+        {"property", record.property},
+        {"previous_value", record.previous_value},
+        {"new_value", record.new_value}
+    };
+}
+
+void from_json(const json& j, MutationRecord& record) {
+    record.id = j.at("id").get<std::string>();
+
+    record.parent_record_id =
+        j.at("parent_record_id").get<std::string>();
+
+    record.parent_revision =
+        j.at("parent_revision").get<unsigned int>();
+
+    record.revision =
+        j.at("revision").get<unsigned int>();
+
+    record.branch_id =
+        j.at("branch_id").get<std::string>();
+
+    record.property =
+        j.at("property").get<std::string>();
+
+    record.previous_value =
+        j.at("previous_value").get<std::string>();
+
+    record.new_value =
+        j.at("new_value").get<std::string>();
+}
+
+void to_json(json& j, const Checkpoint& checkpoint) {
+    j = {
+        {"id", checkpoint.id},
+        {"branch_id", checkpoint.branch_id},
+        {"revision", checkpoint.revision},
+        {"mutation_record_id", checkpoint.mutation_record_id},
+        {"snapshot", checkpoint.snapshot}
+    };
+}
+
+void from_json(const json& j, Checkpoint& checkpoint) {
+    checkpoint.id = j.at("id").get<std::string>();
+
+    checkpoint.branch_id =
+        j.at("branch_id").get<std::string>();
+
+    checkpoint.revision =
+        j.at("revision").get<unsigned int>();
+
+    checkpoint.mutation_record_id =
+        j.at("mutation_record_id").get<std::string>();
+
+    checkpoint.snapshot =
+        j.at("snapshot").get<SemanticState>();
+}
 
 // ==================================================
 // COMMAND REGISTRATION
@@ -169,9 +328,10 @@ void display_semantic_state(const RuntimeState &state) {
 // ==================================================
 
 bool apply_mutation(
-    RuntimeState &state,
-    const std::string &property,
-    const std::string &new_value) {
+    RuntimeState& state,
+    const std::string& property,
+    const std::string& new_value,
+    const StoragePaths& paths) {
 
   // Validate property.
 
@@ -254,38 +414,78 @@ bool apply_mutation(
   record.previous_value = previous_value;
   record.new_value = new_value;
 
-  // Store lineage record before committing state.
+	// Prepare a complete candidate runtime.
+	
+	RuntimeState candidate = state;
+	
+	// Add mutation to candidate history.
+	
+	try {
+    	candidate.mutation_history.push_back(record);
+	}
+	catch (const std::exception&) {
+    	std::cout << "Mutation rejected: unable to record mutation."
+              	<< std::endl;
+	
+    	return false;
+	}
+	
+	// Apply semantic change to candidate.
+	
+	candidate.semantic_state.description = new_value;
+	
+	candidate.semantic_state.revision = next_revision;
+	
+	// Verify candidate before persistence.
+	
+	std::string reason;
+	
+	if (!validate_lineage(candidate, reason)) {
+	
+    	std::cout << "Mutation rejected: candidate validation failed: "
+              	<< reason << std::endl;
+	
+    	return false;
+	}
+	
+	// Persist candidate before committing live state.
+	
+	if (!save_runtime_state(candidate, paths, reason)) {
+	
+    	std::cout << "Mutation rejected: persistence failed: "
+              	<< reason << std::endl;
+	
+    	return false;
+	}
+	
+	// Commit live state only after successful persistence.
+	
+	state.semantic_state.description.swap(
+    	candidate.semantic_state.description
+	);
+	
+	state.semantic_state.revision =
+    	candidate.semantic_state.revision;
+	
+	state.mutation_history.swap(
+    	candidate.mutation_history
+	);
 
-  try {
-    state.mutation_history.push_back(record);
-  }
-  catch (const std::exception &) {
-    std::cout << "Mutation rejected: unable to record mutation."
-              << std::endl;
+	state.storage = candidate.storage;
 
-    return false;
-  }
-
-  // Commit semantic state.
-
-  state.semantic_state.description.swap(committed_value);
-
-  state.semantic_state.revision = next_revision;
-
-  std::cout << "Mutation accepted."
-            << std::endl;
-
-  std::cout << "Mutation ID: "
-            << record.id << std::endl;
-
-  std::cout << "Parent: "
-            << record.parent_record_id << std::endl;
-
-  std::cout << "Revision: "
-            << state.semantic_state.revision
-            << std::endl;
-
-  return true;
+	std::cout << "Mutation accepted."
+          	<< std::endl;
+	
+	std::cout << "Mutation ID: "
+          	<< record.id << std::endl;
+	
+	std::cout << "Parent: "
+          	<< record.parent_record_id << std::endl;
+	
+	std::cout << "Revision: "
+          	<< state.semantic_state.revision << std::endl;
+	
+	return true;
 }
 
 bool reconstruct_semantic_state(
@@ -425,7 +625,264 @@ bool reconstruct_semantic_state(
   return true;
 }
 
+bool validate_checkpoint(
+    const RuntimeState& state,
+    const Checkpoint& checkpoint,
+    std::string& reason) {
 
+    // Validate the complete mutation chain first.
+    if (!validate_lineage(state, reason)) {
+        reason = "Checkpoint rejected: mutation lineage is invalid. "
+                 + reason;
+        return false;
+    }
+
+    if (checkpoint.id.empty()) {
+        reason = "Checkpoint ID cannot be empty.";
+        return false;
+    }
+
+    if (checkpoint.branch_id != state.active_branch) {
+        reason = "Checkpoint branch does not match active branch.";
+        return false;
+    }
+
+    if (checkpoint.revision >
+        state.semantic_state.revision) {
+
+        reason = "Checkpoint revision exceeds current revision.";
+        return false;
+    }
+
+    SemanticState reconstructed =
+        state.lineage_anchor.snapshot;
+
+    unsigned int expected_revision =
+        reconstructed.revision;
+
+    std::string expected_parent_id =
+        state.lineage_anchor.id;
+
+    std::string expected_mutation_id =
+        state.lineage_anchor.id;
+
+    // Validate a checkpoint at the root revision.
+    if (checkpoint.revision == expected_revision) {
+
+        if (checkpoint.mutation_record_id !=
+                expected_mutation_id ||
+            checkpoint.snapshot.identity !=
+                reconstructed.identity ||
+            checkpoint.snapshot.description !=
+                reconstructed.description ||
+            checkpoint.snapshot.revision !=
+                reconstructed.revision) {
+
+            reason = "Root checkpoint snapshot mismatch.";
+            return false;
+        }
+
+        reason = "Root checkpoint verified.";
+        return true;
+    }
+
+    // Replay the mutation chain up to the checkpoint revision.
+    bool target_revision_found = false;
+
+    for (std::size_t i = 0;
+         i < state.mutation_history.size();
+         ++i) {
+
+        const MutationRecord& record =
+            state.mutation_history[i];
+
+        const std::string expected_id =
+            "mutation-" + std::to_string(i + 1);
+
+        if (record.id != expected_id) {
+            reason = "Mutation identity mismatch during checkpoint replay.";
+            return false;
+        }
+
+        if (record.parent_record_id != expected_parent_id) {
+            reason = "Mutation parent relationship is invalid.";
+            return false;
+        }
+
+        if (record.parent_revision != expected_revision) {
+            reason = "Mutation parent revision is invalid.";
+            return false;
+        }
+
+        if (expected_revision ==
+            std::numeric_limits<unsigned int>::max()) {
+
+            reason = "Revision overflow during checkpoint replay.";
+            return false;
+        }
+
+        if (record.revision != expected_revision + 1) {
+            reason = "Mutation revision sequence is invalid.";
+            return false;
+        }
+
+        if (record.branch_id != checkpoint.branch_id) {
+            reason = "Mutation branch mismatch.";
+            return false;
+        }
+
+        if (record.property != "description") {
+            reason = "Unsupported mutation property.";
+            return false;
+        }
+
+        if (record.previous_value != reconstructed.description) {
+            reason = "Mutation previous value mismatch.";
+            return false;
+        }
+
+        if (record.new_value.empty()) {
+            reason = "Mutation contains an empty new value.";
+            return false;
+        }
+
+        if (record.new_value == reconstructed.description) {
+            reason = "Mutation contains an unchanged value.";
+            return false;
+        }
+
+        // Apply the validated mutation.
+        reconstructed.description = record.new_value;
+        reconstructed.revision = record.revision;
+
+        expected_revision = record.revision;
+        expected_parent_id = record.id;
+        expected_mutation_id = record.id;
+
+        if (expected_revision == checkpoint.revision) {
+            target_revision_found = true;
+            break;
+        }
+    }
+
+    if (!target_revision_found) {
+        reason = "Checkpoint revision was not found in mutation history.";
+        return false;
+    }
+
+    // Compare every snapshot field.
+    if (checkpoint.mutation_record_id != expected_mutation_id ||
+        checkpoint.snapshot.identity != reconstructed.identity ||
+        checkpoint.snapshot.description != reconstructed.description ||
+        checkpoint.snapshot.revision != reconstructed.revision) {
+
+        reason = "Checkpoint does not match reconstructed history.";
+        return false;
+    }
+
+    reason = "Checkpoint verified against complete semantic lineage.";
+    return true;
+}
+
+bool validate_all_checkpoints(
+    const RuntimeState& state,
+    std::string& reason) {
+
+    for (std::size_t i = 0;
+         i < state.checkpoints.size();
+         ++i) {
+
+        const Checkpoint& checkpoint =
+            state.checkpoints[i];
+
+        const std::string expected_id =
+            "checkpoint-" + std::to_string(i + 1);
+
+        if (checkpoint.id != expected_id) {
+            reason = "Checkpoint ID sequence is invalid. Expected "
+                     + expected_id + ".";
+            return false;
+        }
+
+        if (!validate_checkpoint(state, checkpoint, reason)) {
+            reason = "Checkpoint " + checkpoint.id
+                     + " is invalid: " + reason;
+            return false;
+        }
+    }
+
+    reason = "All checkpoint IDs and snapshots are valid.";
+    return true;
+}
+
+void checkpoint_inspect_handler(
+    RuntimeState& state,
+    const CommandRegistry& registry,
+    const std::string& arguments) {
+
+    (void)registry;
+
+    const std::string id = trim(arguments);
+
+    if (id.empty()) {
+        std::cout << "Usage: checkpoint-inspect <checkpoint-id>"
+                  << std::endl;
+        return;
+    }
+
+    for (const auto& checkpoint : state.checkpoints) {
+        if (checkpoint.id == id) {
+            std::cout << "\nCheckpoint Details\n";
+            std::cout << "------------------\n";
+            std::cout << "ID: " << checkpoint.id << std::endl;
+            std::cout << "Branch: " << checkpoint.branch_id << std::endl;
+            std::cout << "Revision: " << checkpoint.revision << std::endl;
+            std::cout << "Mutation record: "
+                      << checkpoint.mutation_record_id << std::endl;
+            std::cout << "Identity: "
+                      << checkpoint.snapshot.identity << std::endl;
+            std::cout << "Description: "
+                      << checkpoint.snapshot.description << std::endl;
+            return;
+        }
+    }
+
+    std::cout << "Checkpoint not found: " << id << std::endl;
+}
+
+void checkpoint_validate_handler(
+    RuntimeState& state,
+    const CommandRegistry& registry,
+    const std::string& arguments) {
+
+    (void)registry;
+
+    const std::string id = trim(arguments);
+
+    if (id.empty()) {
+        std::cout << "Usage: checkpoint-validate <checkpoint-id>"
+                  << std::endl;
+        return;
+    }
+
+    for (const auto& checkpoint : state.checkpoints) {
+        if (checkpoint.id == id) {
+            std::string reason;
+
+            if (validate_checkpoint(state, checkpoint, reason)) {
+                std::cout << "Checkpoint status: VERIFIED" << std::endl;
+            } else {
+                std::cout << "Checkpoint status: INVALID" << std::endl;
+            }
+
+            std::cout << "Result: " << reason << std::endl;
+            return;
+        }
+    }
+
+    std::cout << "Checkpoint not found: " << id << std::endl;
+}
+       
 // ==================================================
 // RECONSTRUCTION VALIDATION
 // ==================================================
@@ -476,6 +933,508 @@ bool validate_lineage(
   reason = "Reconstruction matches current semantic state.";
 
   return true;
+}
+
+json serialize_runtime(const RuntimeState& state) {
+    return {
+        {"application", "KnowledgeOS"},
+        {"format_version", 1},
+        {"runtime_version", state.version},
+
+        {"active_branch", state.active_branch},
+
+        {"semantic_state", state.semantic_state},
+
+        {"lineage_anchor", state.lineage_anchor},
+
+        {"mutation_history", state.mutation_history},
+
+        {"checkpoints", state.checkpoints},
+
+        {"storage_metadata", {
+    			{"generation", state.storage.generation},
+    			{"last_saved", state.storage.last_saved},
+    			{"recovery_performed", state.storage.recovery_performed}
+				}}
+    };
+}
+
+bool deserialize_runtime(
+    const json& document,
+    RuntimeState& state,
+    std::string& reason) {
+
+    try {
+        if (document.at("application").get<std::string>()
+            != "KnowledgeOS") {
+
+            reason = "Invalid storage application identity.";
+            return false;
+        }
+
+        if (document.at("format_version").get<unsigned int>()
+            != 1) {
+
+            reason = "Unsupported storage format version.";
+            return false;
+        }
+
+        RuntimeState candidate = state;
+
+        candidate.active_branch =
+            document.at("active_branch").get<std::string>();
+
+        candidate.semantic_state =
+            document.at("semantic_state").get<SemanticState>();
+
+        candidate.lineage_anchor =
+            document.at("lineage_anchor").get<LineageAnchor>();
+
+        candidate.mutation_history =
+            document.at("mutation_history")
+                .get<std::vector<MutationRecord>>();
+
+        candidate.checkpoints =
+            document.at("checkpoints")
+                .get<std::vector<Checkpoint>>();
+
+				candidate.storage.format_version = 1;
+				candidate.storage.storage_status = "LOADED";
+				
+				// Read storage metadata when available.
+				// This also permits loading older 0.6.0 documents
+				// that were created before generation tracking.
+				
+				if (document.contains("storage_metadata")) {
+				
+    				const json& metadata =
+        				document.at("storage_metadata");
+				
+    				candidate.storage.generation =
+        				metadata.value<std::uint64_t>("generation", 0);
+				
+    				candidate.storage.last_saved =
+        				metadata.value<std::string>("last_saved", "UNKNOWN");
+        				
+        		candidate.storage.recovery_performed =
+    					metadata.value<bool>("recovery_performed", false);
+				}
+				else {
+    				candidate.storage.generation = 0;
+    				candidate.storage.last_saved = "UNKNOWN";
+    				candidate.storage.recovery_performed = false;
+				}
+
+        // Validate before replacing live state.
+
+        if (!validate_lineage(candidate, reason)) {
+            return false;
+        }
+
+				if (!validate_all_checkpoints(candidate, reason)) {
+    				return false;
+				}
+
+        state.active_branch.swap(candidate.active_branch);
+
+        std::swap(state.semantic_state, candidate.semantic_state);
+
+        std::swap(state.lineage_anchor, candidate.lineage_anchor);
+
+        state.mutation_history.swap(candidate.mutation_history);
+
+        state.checkpoints.swap(candidate.checkpoints);
+        
+				state.storage = candidate.storage;
+				
+        reason = "Persistent semantic state loaded successfully.";
+
+        return true;
+    }
+    catch (const std::exception& error) {
+        reason = std::string("Storage deserialization failed: ")
+                 + error.what();
+
+        return false;
+    }
+}
+
+std::string current_utc_timestamp() {
+
+    const std::time_t now =
+        std::chrono::system_clock::to_time_t(
+            std::chrono::system_clock::now()
+        );
+
+    std::tm* utc_time = std::gmtime(&now);
+
+    if (utc_time == nullptr) {
+        return "UNKNOWN";
+    }
+
+    std::ostringstream stream;
+
+    stream << std::put_time(
+        utc_time,
+        "%Y-%m-%dT%H:%M:%SZ"
+    );
+
+    return stream.str();
+}
+
+bool read_runtime_file(
+    const fs::path& file_path,
+    const RuntimeState& base_state,
+    RuntimeState& loaded_state,
+    std::string& reason) {
+
+    try {
+
+        if (!fs::exists(file_path)) {
+            reason = "File does not exist: "
+                     + file_path.string();
+            return false;
+        }
+
+        std::ifstream file(
+            file_path,
+            std::ios::binary
+        );
+
+        if (!file) {
+            reason = "Unable to open file: "
+                     + file_path.string();
+            return false;
+        }
+
+        json document;
+        file >> document;
+
+        loaded_state = base_state;
+
+        if (!deserialize_runtime(
+                document,
+                loaded_state,
+                reason)) {
+
+            return false;
+        }
+
+        reason = "File independently validated: "
+                 + file_path.string();
+
+        return true;
+    }
+    catch (const std::exception& error) {
+
+        reason = "File validation failed for "
+                 + file_path.string()
+                 + ": "
+                 + error.what();
+
+        return false;
+    }
+}
+
+bool save_runtime_state(
+    RuntimeState& state,
+    const StoragePaths& paths,
+    std::string& reason) {
+
+    const StorageMetadata previous_metadata =
+        state.storage;
+
+    try {
+
+        fs::create_directories(paths.directory);
+
+        // Validate the existing primary before backing it up.
+        if (fs::exists(paths.primary)) {
+
+            RuntimeState existing_primary = state;
+
+            std::string validation_reason;
+
+            if (!read_runtime_file(
+                    paths.primary,
+                    state,
+                    existing_primary,
+                    validation_reason)) {
+
+                reason = "Save refused: existing primary is invalid. "
+                         + validation_reason;
+
+                return false;
+            }
+
+            // Prevent overwriting a newer external version.
+            if (existing_primary.storage.generation !=
+                state.storage.generation) {
+
+                reason =
+                    "Save refused: runtime generation does not match "
+                    "the existing primary file.";
+
+                return false;
+            }
+        }
+
+        // Prevent generation overflow.
+        if (state.storage.generation ==
+            std::numeric_limits<std::uint64_t>::max()) {
+
+            reason = "Storage generation limit reached.";
+            return false;
+        }
+
+        // Prepare new storage metadata.
+        state.storage.generation++;
+
+        state.storage.last_saved =
+            current_utc_timestamp();
+
+        state.storage.storage_status = "SAVING";
+
+        const json document =
+            serialize_runtime(state);
+
+        // Write the complete document to a temporary file
+        // in the same directory as the primary.
+        {
+            std::ofstream file(
+                paths.temporary,
+                std::ios::binary | std::ios::trunc
+            );
+
+            if (!file) {
+                state.storage = previous_metadata;
+                reason = "Unable to open temporary storage file.";
+                return false;
+            }
+
+            file << document.dump(4);
+            file.flush();
+
+            if (!file) {
+                state.storage = previous_metadata;
+                reason = "Unable to write complete storage document.";
+                return false;
+            }
+        }
+
+        // Verify the temporary document before installation.
+        RuntimeState temporary_candidate = state;
+
+        std::string temporary_reason;
+
+        if (!read_runtime_file(
+                paths.temporary,
+                state,
+                temporary_candidate,
+                temporary_reason)) {
+
+            state.storage = previous_metadata;
+
+            reason = "Temporary storage verification failed: "
+                     + temporary_reason;
+
+            return false;
+        }
+
+        // Preserve only a validated primary as the backup.
+        if (fs::exists(paths.primary)) {
+
+            fs::copy_file(
+                paths.primary,
+                paths.backup,
+                fs::copy_options::overwrite_existing
+            );
+        }
+
+        // Atomically replace primary on the target Linux filesystem.
+        std::error_code error;
+
+        fs::rename(
+            paths.temporary,
+            paths.primary,
+            error
+        );
+
+        if (error) {
+
+            state.storage = previous_metadata;
+
+            reason = "Unable to replace primary storage: "
+                     + error.message();
+
+            return false;
+        }
+
+        state.storage.storage_status = "SAVED";
+
+        reason = "Persistent state saved successfully.";
+
+        return true;
+    }
+    catch (const std::exception& error) {
+
+        state.storage = previous_metadata;
+
+        reason = std::string("Storage write failed: ")
+                 + error.what();
+
+        return false;
+    }
+}
+
+bool load_runtime_state(
+    RuntimeState& state,
+    const StoragePaths& paths,
+    std::string& reason) {
+
+    if (!fs::exists(paths.primary)) {
+        reason = "Persistent storage does not exist.";
+        return false;
+    }
+
+    try {
+        std::ifstream file(
+            paths.primary,
+            std::ios::binary
+        );
+
+        if (!file) {
+            reason = "Unable to open persistent storage.";
+            return false;
+        }
+
+        json document;
+
+        file >> document;
+
+        return deserialize_runtime(
+            document,
+            state,
+            reason
+        );
+    }
+    catch (const std::exception& error) {
+        reason = std::string("Storage loading failed: ")
+                 + error.what();
+
+        return false;
+    }
+}
+
+bool recover_primary_from_backup(
+    RuntimeState& state,
+    const StoragePaths& paths,
+    std::string& reason) {
+
+    // Never replace a valid primary with an older backup.
+    RuntimeState primary_candidate = state;
+
+    if (read_runtime_file(
+            paths.primary,
+            state,
+            primary_candidate,
+            reason)) {
+
+        reason = "Recovery refused: primary storage is already valid.";
+        return false;
+    }
+
+    // Validate the backup.
+    RuntimeState backup_candidate = state;
+
+    if (!read_runtime_file(
+            paths.backup,
+            state,
+            backup_candidate,
+            reason)) {
+
+        reason = "Recovery failed: backup is invalid. " + reason;
+        return false;
+    }
+
+    try {
+
+        // Stage the backup.
+        fs::copy_file(
+            paths.backup,
+            paths.temporary,
+            fs::copy_options::overwrite_existing
+        );
+
+        // Validate the staged file.
+        RuntimeState staged_candidate = state;
+
+        if (!read_runtime_file(
+                paths.temporary,
+                state,
+                staged_candidate,
+                reason)) {
+
+            reason = "Staged backup validation failed: " + reason;
+            return false;
+        }
+
+        // Preserve the existing primary.
+        if (fs::exists(paths.primary)) {
+
+            const fs::path corrupt_path =
+                paths.primary.string() + ".corrupt";
+
+            fs::copy_file(
+                paths.primary,
+                corrupt_path,
+                fs::copy_options::overwrite_existing
+            );
+        }
+
+        // Install the staged backup.
+        std::error_code error;
+
+        fs::rename(
+            paths.temporary,
+            paths.primary,
+            error
+        );
+
+        if (error) {
+            reason = "Unable to install recovered primary: "
+                     + error.message();
+            return false;
+        }
+
+				// Load the restored primary.
+				if (!load_runtime_state(state, paths, reason)) {
+    				state.storage.storage_status = "FAILED";
+    				return false;
+				}
+				
+				// Mark the runtime as recovered.
+				state.storage.recovery_performed = true;
+				state.storage.storage_status = "RECOVERED";
+				
+				// Persist the recovery marker so it survives a restart.
+				if (!save_runtime_state(state, paths, reason)) {
+    				reason = "Recovery succeeded, but recovery metadata could not be saved: "
+             				+ reason;
+    				return false;
+				}
+				
+				reason = "Primary successfully restored from backup.";
+				
+				return true;
+    }
+    catch (const std::exception& error) {
+
+        reason = std::string("Backup recovery failed: ")
+                 + error.what();
+
+        return false;
+    }
 }
 
 // ==================================================
@@ -532,6 +1491,29 @@ void status_handler(
   std::cout << "Checkpoints: "
             << state.checkpoints.size() << std::endl;
 
+	std::cout << "Persistence: ENABLED"
+          	<< std::endl;
+	
+	std::cout << "Storage format: "
+          	<< state.storage.format_version
+          	<< std::endl;
+	
+	std::cout << "Storage status: "
+          	<< state.storage.storage_status
+          	<< std::endl;
+
+	std::cout << "Storage generation: "
+          	<< state.storage.generation
+          	<< std::endl;
+	
+	std::cout << "Last successful save: "
+          	<< state.storage.last_saved
+          	<< std::endl;
+
+	std::cout << "Recovery performed: "
+          	<< (state.storage.recovery_performed ? "YES" : "NO")
+          	<< std::endl;
+          
   std::cout << std::endl;
 }
 
@@ -551,9 +1533,9 @@ void state_handler(
 // --------------------------------------------------
 
 void set_handler(
-    RuntimeState &state,
-    const CommandRegistry &registry,
-    const std::string &arguments) {
+    RuntimeState& state,
+    const CommandRegistry& registry,
+    const std::string& arguments) {
 
   (void)registry;
 
@@ -576,7 +1558,12 @@ void set_handler(
     return;
   }
 
-  apply_mutation(state, property, value);
+	apply_mutation(
+    	state,
+    	property,
+    	value,
+    	state.storage_paths
+	);
 }
 
 // --------------------------------------------------
@@ -666,33 +1653,90 @@ void branch_handler(
 // --------------------------------------------------
 
 void checkpoint_handler(
-    RuntimeState &state,
-    const CommandRegistry &registry,
-    const std::string &arguments) {
+    RuntimeState& state,
+    const CommandRegistry& registry,
+    const std::string& arguments) {
 
-  (void)registry;
-  (void)arguments;
+    (void)registry;
+    (void)arguments;
 
-  Checkpoint checkpoint;
+    Checkpoint checkpoint;
 
-  checkpoint.id =
-      "checkpoint-" +
-      std::to_string(state.checkpoints.size() + 1);
+    checkpoint.id =
+        "checkpoint-" +
+        std::to_string(state.checkpoints.size() + 1);
 
-  checkpoint.branch_id = state.active_branch;
+    checkpoint.branch_id = state.active_branch;
 
-  checkpoint.snapshot = state.semantic_state;
+    checkpoint.revision =
+        state.semantic_state.revision;
 
-  state.checkpoints.push_back(checkpoint);
+    checkpoint.snapshot =
+        state.semantic_state;
 
-  std::cout << "Checkpoint created."
-            << std::endl;
+    if (state.mutation_history.empty()) {
+        checkpoint.mutation_record_id =
+            state.lineage_anchor.id;
+    }
+    else {
+        checkpoint.mutation_record_id =
+            state.mutation_history.back().id;
+    }
 
-  std::cout << "ID: "
-            << checkpoint.id << std::endl;
+    // Prepare candidate runtime.
 
-  std::cout << "Revision: "
-            << checkpoint.snapshot.revision << std::endl;
+    RuntimeState candidate = state;
+
+    candidate.checkpoints.push_back(checkpoint);
+
+    std::string reason;
+
+    // Validate before saving.
+
+		if (!validate_lineage(candidate, reason)) {
+		
+    		std::cout << "Checkpoint rejected: "
+              		<< reason << std::endl;
+		
+    		return;
+		}
+		
+		if (!validate_all_checkpoints(candidate, reason)) {
+		
+    		std::cout << "Checkpoint rejected: "
+              		<< reason << std::endl;
+		
+    		return;
+		}
+
+    // Persist before committing.
+
+    if (!save_runtime_state(
+            candidate,
+            state.storage_paths,
+            reason)) {
+
+        std::cout << "Checkpoint rejected: "
+                  << reason << std::endl;
+
+        return;
+    }
+
+    state.checkpoints.swap(candidate.checkpoints);
+
+		state.storage = candidate.storage;
+
+    std::cout << "Checkpoint created."
+              << std::endl;
+
+    std::cout << "ID: "
+              << checkpoint.id << std::endl;
+
+    std::cout << "Revision: "
+              << checkpoint.revision << std::endl;
+
+    std::cout << "Mutation record: "
+              << checkpoint.mutation_record_id << std::endl;
 }
 
 // --------------------------------------------------
@@ -883,6 +1927,269 @@ void reconstruct_handler(
 
 // --------------------------------------------------
 
+void save_handler(
+    RuntimeState& state,
+    const CommandRegistry& registry,
+    const std::string& arguments) {
+
+    (void)registry;
+    (void)arguments;
+
+    std::string reason;
+
+    if (save_runtime_state(
+            state,
+            state.storage_paths,
+            reason)) {
+
+        state.storage.storage_status = "SAVED";
+
+        std::cout << "Runtime state saved."
+                  << std::endl;
+    }
+    else {
+        std::cout << "Save failed: "
+                  << reason << std::endl;
+    }
+}
+
+void storage_handler(
+    RuntimeState& state,
+    const CommandRegistry& registry,
+    const std::string& arguments) {
+
+    (void)registry;
+    (void)arguments;
+
+    std::cout << "\nPersistent Storage\n";
+    std::cout << "------------------\n";
+
+    std::cout << "Directory: "
+              << state.storage_paths.directory.string()
+              << std::endl;
+
+    std::cout << "Primary: "
+              << state.storage_paths.primary.string()
+              << std::endl;
+
+    std::cout << "Backup: "
+              << state.storage_paths.backup.string()
+              << std::endl;
+
+    std::cout << "Temporary: "
+              << state.storage_paths.temporary.string()
+              << std::endl;
+
+    std::cout << "Primary exists: "
+              << (fs::exists(state.storage_paths.primary) ? "YES" : "NO")
+              << std::endl;
+
+    std::cout << "Backup exists: "
+              << (fs::exists(state.storage_paths.backup) ? "YES" : "NO")
+              << std::endl;
+
+    std::cout << "Format version: "
+              << state.storage.format_version
+              << std::endl;
+
+		std::cout << "Generation: "
+          		<< state.storage.generation
+          		<< std::endl;
+		
+		std::cout << "Last successful save: "
+          		<< state.storage.last_saved
+          		<< std::endl;
+          
+    std::cout << "Status: "
+              << state.storage.storage_status
+              << std::endl;
+}
+
+void storage_verify_handler(
+    RuntimeState& state,
+    const CommandRegistry& registry,
+    const std::string& arguments) {
+
+    (void)registry;
+    (void)arguments;
+
+    std::cout << "\nStorage Integrity Verification\n";
+    std::cout << "------------------------------\n";
+
+    std::string reason;
+
+    // Validate primary independently.
+    RuntimeState primary_candidate = state;
+
+    const bool primary_valid =
+        read_runtime_file(
+            state.storage_paths.primary,
+            state,
+            primary_candidate,
+            reason
+        );
+
+    std::cout << "Primary: "
+              << (primary_valid ? "VALID" : "INVALID")
+              << std::endl;
+
+    if (!primary_valid) {
+        std::cout << "Primary result: "
+                  << reason << std::endl;
+    }
+
+    // Validate backup independently.
+    bool backup_valid = false;
+    bool backup_exists =
+        fs::exists(state.storage_paths.backup);
+
+    RuntimeState backup_candidate = state;
+
+    if (backup_exists) {
+
+        backup_valid =
+            read_runtime_file(
+                state.storage_paths.backup,
+                state,
+                backup_candidate,
+                reason
+            );
+
+        std::cout << "Backup: "
+                  << (backup_valid ? "VALID" : "INVALID")
+                  << std::endl;
+
+        if (!backup_valid) {
+            std::cout << "Backup result: "
+                      << reason << std::endl;
+        }
+    }
+    else {
+        std::cout << "Backup: NOT YET CREATED" << std::endl;
+    }
+
+    // Verify generation ordering.
+    bool generation_order_valid = false;
+
+    if (primary_valid && backup_valid) {
+
+		const std::uint64_t primary_generation =
+    		primary_candidate.storage.generation;
+		
+		const std::uint64_t backup_generation =
+    		backup_candidate.storage.generation;
+		
+		if (backup_generation < primary_generation) {
+		
+    		generation_order_valid = true;
+		}
+		else if (backup_generation == primary_generation) {
+		
+    		generation_order_valid =
+        		serialize_runtime(backup_candidate) ==
+        		serialize_runtime(primary_candidate);
+		}
+		else {
+		
+    		generation_order_valid = false;
+		}
+
+        std::cout << "Generation ordering: "
+                  << (generation_order_valid ? "VALID" : "INVALID")
+                  << std::endl;
+
+        std::cout << "Primary generation: "
+                  << primary_candidate.storage.generation
+                  << std::endl;
+
+        std::cout << "Backup generation: "
+                  << backup_candidate.storage.generation
+                  << std::endl;
+    }
+
+    // Determine overall storage health.
+    if (!primary_valid) {
+
+        state.storage.storage_status = "FAILED";
+    }
+    else if (!backup_exists) {
+
+        state.storage.storage_status = "DEGRADED";
+    }
+    else if (!backup_valid || !generation_order_valid) {
+
+        state.storage.storage_status = "FAILED";
+    }
+    else {
+
+        state.storage.storage_status = "HEALTHY";
+    }
+
+    std::cout << "\nOverall storage health: "
+              << state.storage.storage_status
+              << std::endl;
+
+    if (state.storage.storage_status == "HEALTHY") {
+        std::cout << "Primary and backup are independently valid."
+                  << std::endl;
+    }
+    else if (state.storage.storage_status == "DEGRADED") {
+        std::cout << "Primary is valid, but no backup is available yet."
+                  << std::endl;
+    }
+    else {
+        std::cout << "Storage integrity problems detected."
+                  << std::endl;
+    }
+}
+
+void storage_recover_handler(
+    RuntimeState& state,
+    const CommandRegistry& registry,
+    const std::string& arguments) {
+
+    (void)registry;
+
+    if (trim(arguments) != "confirm") {
+
+        std::cout << "Usage: storage-recover confirm"
+                  << std::endl;
+
+        return;
+    }
+
+    std::string reason;
+
+    if (!recover_primary_from_backup(
+            state,
+            state.storage_paths,
+            reason)) {
+
+        std::cout << "Recovery failed: "
+                  << reason << std::endl;
+
+        return;
+    }
+
+    std::cout << "Backup recovery successful."
+              << std::endl;
+
+    std::cout << "Recovered generation: "
+              << state.storage.generation
+              << std::endl;
+
+    std::cout << "Recovered revision: "
+              << state.semantic_state.revision
+              << std::endl;
+
+    std::cout << "Recovered timestamp: "
+              << state.storage.last_saved
+              << std::endl;
+
+    std::cout << "Run storage-verify to verify recovered storage."
+              << std::endl;
+}
+
 void exit_handler(
     RuntimeState &state,
     const CommandRegistry &registry,
@@ -967,28 +2274,137 @@ void dispatch_command(
 // INITIALIZATION
 // ==================================================
 
-void initialize(RuntimeState &state) {
+bool initialize(
+    RuntimeState& state) {
 
-  state.lineage_anchor.id = "root";
-  
-  state.lineage_anchor.branch_id =
-      state.active_branch;
-  
-  state.lineage_anchor.snapshot =
-      state.semantic_state;
+    std::cout << "Booting "
+              << state.name
+              << "..."
+              << std::endl;
 
-  std::cout << "Booting "
-            << state.name
-            << "..."
-            << std::endl;
+    std::cout << "Runtime version: "
+              << state.version
+              << std::endl;
 
-  std::cout << "Runtime version: "
-            << state.version
-            << std::endl;
+    // Existing persistent state.
 
-  std::cout << "Active branch: "
-            << state.active_branch
-            << std::endl;
+    if (fs::exists(state.storage_paths.primary)) {
+
+        std::cout << "Persistent state detected."
+                  << std::endl;
+
+        std::string reason;
+
+		if (!load_runtime_state(state, state.storage_paths, reason)) {
+		
+    		std::cerr << "\nPrimary storage could not be loaded."
+              		<< std::endl;
+		
+    		std::cerr << "Reason: "
+              		<< reason << std::endl;
+		
+    		std::cerr << "\nA backup recovery may be possible."
+              		<< std::endl;
+		
+    		std::cerr << "Type RECOVER to restore the backup: "
+              		<< std::flush;
+		
+    		std::string confirmation;
+		
+    		std::getline(std::cin, confirmation);
+		
+    		if (confirmation != "RECOVER") {
+		
+        		std::cerr << "Recovery cancelled."
+                  		<< std::endl;
+		
+        		std::cerr << "Existing storage was not overwritten."
+                  		<< std::endl;
+		
+        		return false;
+    		}
+		
+    		if (!recover_primary_from_backup(
+            		state,
+            		state.storage_paths,
+            		reason)) {
+		
+        		std::cerr << "Startup recovery failed: "
+                  		<< reason << std::endl;
+		
+        		return false;
+    		}
+		
+    		std::cout << "Backup recovery completed."
+              		<< std::endl;
+		
+    		std::cout << "Recovered revision: "
+              		<< state.semantic_state.revision
+              		<< std::endl;
+		}
+
+        std::cout << "Persistent state restored."
+                  << std::endl;
+
+        std::cout << "Semantic revision restored: "
+                  << state.semantic_state.revision
+                  << std::endl;
+    }
+
+    // First execution.
+
+    else {
+
+        std::cout << "Initializing new KnowledgeOS environment."
+                  << std::endl;
+
+        state.lineage_anchor.id = "root";
+
+        state.lineage_anchor.branch_id =
+            state.active_branch;
+
+        state.lineage_anchor.snapshot =
+            state.semantic_state;
+
+        std::string reason;
+
+        if (!save_runtime_state(
+        		state,
+        		state.storage_paths,
+        		reason)) {
+
+            std::cerr << "Initial storage creation failed: "
+                      << reason << std::endl;
+
+            return false;
+        }
+
+        std::cout << "Initial persistent state created."
+                  << std::endl;
+    }
+
+    std::string reason;
+
+    if (!validate_lineage(state, reason)) {
+
+        std::cerr << "Runtime validation failed: "
+                  << reason << std::endl;
+
+        return false;
+    }
+
+		if (!state.storage.recovery_performed) {
+    		state.storage.storage_status = "PRIMARY_LOADED";
+		}
+		else {
+    		state.storage.storage_status = "RECOVERED";
+		}
+
+    std::cout << "Active branch: "
+              << state.active_branch
+              << std::endl;
+
+    return true;
 }
 
 // ==================================================
@@ -997,11 +2413,13 @@ void initialize(RuntimeState &state) {
 
 int main() {
 
-  RuntimeState runtime;
-
-  CommandRegistry commands;
-
-  initialize(runtime);
+	RuntimeState runtime;
+	
+	CommandRegistry commands;
+	
+	if (!initialize(runtime)) {
+    	return 1;
+	}
 
   // Register commands.
 
@@ -1074,6 +2492,48 @@ int main() {
       "Reconstruct semantic state from lineage",
       reconstruct_handler
   );
+
+	register_command(
+    	commands,
+    	"checkpoint-inspect",
+    	"Inspect checkpoint metadata",
+    	checkpoint_inspect_handler
+	);
+	
+	register_command(
+    	commands,
+    	"checkpoint-validate",
+    	"Validate checkpoint against semantic lineage",
+    	checkpoint_validate_handler
+	);
+
+	register_command(
+    	commands,
+    	"storage",
+    	"Inspect persistent storage",
+    	storage_handler
+	);
+	
+	register_command(
+    	commands,
+    	"save",
+    	"Save current runtime state",
+    	save_handler
+	);
+	
+	register_command(
+    	commands,
+    	"storage-verify",
+    	"Verify persistent storage integrity",
+    	storage_verify_handler
+	);
+
+	register_command(
+    	commands,
+    	"storage-recover",
+    	"Recover primary storage from a validated backup",
+    	storage_recover_handler
+	);
 
   register_command(
       commands,

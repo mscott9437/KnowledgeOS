@@ -17,6 +17,7 @@
           packages = with pkgs; [
               clang
               clang-tools
+              nlohmann_json
           ];
 
           shellHook = ''

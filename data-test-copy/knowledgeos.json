@@ -1,0 +1,49 @@
+{
+    "active_branch": "main",
+    "application": "KnowledgeOS",
+    "checkpoints": [
+        {
+            "branch_id": "main",
+            "id": "checkpoint-1",
+            "mutation_record_id": "mutation-1",
+            "revision": 1,
+            "snapshot": {
+                "description": "Persistent semantic state test",
+                "identity": "KnowledgeOS",
+                "revision": 1
+            }
+        }
+    ],
+    "format_version": 1,
+    "lineage_anchor": {
+        "branch_id": "main",
+        "id": "root",
+        "snapshot": {
+            "description": "Initial semantic runtime state",
+            "identity": "KnowledgeOS",
+            "revision": 0
+        }
+    },
+    "mutation_history": [
+        {
+            "branch_id": "main",
+            "id": "mutation-1",
+            "new_value": "Persistent semantic state test",
+            "parent_record_id": "root",
+            "parent_revision": 0,
+            "previous_value": "Initial semantic runtime state",
+            "property": "description",
+            "revision": 1
+        }
+    ],
+    "runtime_version": "0.6.0",
+    "semantic_state": {
+        "description": "Persistent semantic state test",
+        "identity": "KnowledgeOS",
+        "revision": 1
+    },
+    "storage_metadata": {
+        "generation": 3,
+        "last_saved": "2026-12-04T18:39:32Z"
+    }
+}
